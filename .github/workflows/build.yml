@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# Every headset's kernel this tree makes, built with overpressure's tooling (its build container) and the
-# headset's build-tree.sh (its repository overpressure/<headset>, dropped into overpressure's devices/),
+# Every headset's kernel this tree makes, built with overpressure's tooling (its build container) by the
+# headset's kernel.json (its repository overpressure/<headset>, dropped into overpressure's devices/; a headset
+# made before overpressure 1.16 has its own kernel/build-tree.sh instead),
 # after the headset's own tests (.github/scripts/headsets.sh says which):
 #
 # - a pull request into a headset's branch builds its merge;
@@ -11,7 +12,8 @@
 #   that branch itself, or on its one layer for valve/7.2, whose tree has no workflows: every headset's
 #   branch built on it is built with `head` merged in, and the run sets the status `ci` on `head`'s commit,
 #   the head of each of those pull requests, once for all of them;
-# - a headset's branch whose repository has no kernel/build-tree.sh yet builds nothing, and passes;
+# - a headset's branch whose repository has neither kernel.json nor kernel/build-tree.sh yet builds nothing,
+#   and passes;
 # - a push to a headset's branch builds it; a tag (<headset>/<version>-<n>) is released with the kernel the
 #   push build of its commit made, and builds only when that commit has no successful push build.
 #
@@ -24,7 +26,8 @@
 # commit its `ci`.
 #
 # Each content is built once. A check of a change (a pull request, a run with `head`) is keyed by the
-# kernel's sources (the tree without .github, the CI), the headset's kernel/ folder and the build image's pin:
+# kernel's sources (the tree without .github, the CI), the headset's build values (kernel.json's build, or an
+# older headset's kernel/ folder) and the build image's pin:
 # the layers' pull requests build the same tree as the pull request before them and find its build. A key
 # built before (by this repository, never a fork) is downloaded instead of built again. A push to a headset's
 # branch compiles anyway, through ccache: GitHub keeps a run's cache for its own branch, and only the default
@@ -120,7 +123,7 @@ jobs:
 
   kernel:
     needs: plan
-    # Nothing to build: a headset's branch whose repository has no kernel/build-tree.sh yet.
+    # Nothing to build: a headset's branch whose repository has neither kernel.json nor kernel/build-tree.sh yet.
     if: needs.plan.outputs.headsets != '[]'
     name: kernel ${{ matrix.headset.device }} (${{ matrix.build }})
     runs-on: ubuntu-24.04
@@ -197,7 +200,13 @@ jobs:
             content=$(git -C overpressure/out/linux ls-tree HEAD | grep -v "$(printf '\t').github$" | sha256sum | cut -c1-64)
             kind=check
           fi
-          recipe=$(git -C "overpressure/devices/$DEVICE" rev-parse HEAD:kernel)
+          # The headset's build values: kernel.json's build (not its pin, which a release moves), or an older
+          # headset's kernel/ folder.
+          if git -C "overpressure/devices/$DEVICE" cat-file -e HEAD:kernel.json 2>/dev/null; then
+            recipe=$(git -C "overpressure/devices/$DEVICE" show HEAD:kernel.json | jq -cS .build | sha256sum | cut -c1-64)
+          else
+            recipe=$(git -C "overpressure/devices/$DEVICE" rev-parse HEAD:kernel)
+          fi
           image=$(git -C overpressure rev-parse HEAD:overpressure/linux.py)
           key=$(echo "$content $recipe $image" | sha256sum | cut -c1-32)
           echo "name=$kind-$DEVICE-$key" >> "$GITHUB_OUTPUT"
@@ -273,9 +282,15 @@ jobs:
         env:
           CCACHE: ${{ github.ref_type != 'tag' && '/work/out/ccache' || '' }}
         run: |
+          # overpressure's build by the headset's kernel.json, or an older headset's own kernel/build-tree.sh.
+          if [ -f "devices/$DEVICE/kernel.json" ]; then
+            build=(bash overpressure/build/build-kernel.sh "devices/$DEVICE")
+          else
+            build=(bash "devices/$DEVICE/kernel/build-tree.sh")
+          fi
           uv run python -m overpressure container run -- \
             env ${CCACHE:+CCACHE_DIR="$CCACHE"} \
-            bash "devices/$DEVICE/kernel/build-tree.sh" out/linux /var/tmp/kernel out/kernel
+            "${build[@]}" out/linux /var/tmp/kernel out/kernel
           cat out/kernel/build.json
       - name: The compiled objects, for the next build
         if: always() && steps.key.outputs.name && steps.earlier.outputs.found != 'true' && github.ref_type != 'tag'
@@ -380,7 +395,8 @@ jobs:
           TAG: ${{ github.ref_name }}
           PUSHED: ${{ needs.plan.outputs.pushed }}
         run: |
-          camera=$(jq -r .camera_table build.json)
+          # A kernel.json build compiles no camera table in (build.json names none).
+          camera=$(jq -r '.camera_table // "none"' build.json)
           if [ "$camera" != none ]; then
             echo "this kernel compiles the camera table in ($camera): a release needs the driver to load it" >&2
             exit 1
