@@ -187,6 +187,26 @@ static irqreturn_t pm8941_pwrkey_irq(int irq, void *_data)
 	return IRQ_HANDLED;
 }
 
+/*
+ * The interrupt reports changes only: a key held since before the driver
+ * started reads as released until it is let go. Report where the key is now,
+ * as gpio-keys does when its device is opened, so that early userspace can
+ * ask whether a key is held at power-on (EVIOCGKEY).
+ */
+static void pm8941_pwrkey_report_state(struct pm8941_pwrkey *pwrkey)
+{
+	unsigned int sts;
+
+	disable_irq(pwrkey->irq);
+	if (!regmap_read(pwrkey->regmap, pwrkey->baseaddr + PON_RT_STS, &sts)) {
+		sts &= pwrkey->data->status_bit;
+		pwrkey->last_status = sts;
+		input_report_key(pwrkey->input, pwrkey->code, sts);
+		input_sync(pwrkey->input);
+	}
+	enable_irq(pwrkey->irq);
+}
+
 static int pm8941_pwrkey_sw_debounce_init(struct pm8941_pwrkey *pwrkey)
 {
 	unsigned int val, addr, mask;
@@ -392,6 +412,8 @@ static int pm8941_pwrkey_probe(struct platform_device *pdev)
 			error);
 		return error;
 	}
+
+	pm8941_pwrkey_report_state(pwrkey);
 
 	if (pwrkey->data->supports_ps_hold_poff_config) {
 		pwrkey->reboot_notifier.notifier_call = pm8941_reboot_notify;
