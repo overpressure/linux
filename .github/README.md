@@ -18,7 +18,7 @@ tag by commit and file hashes.
 
 [`.github/layers`](layers) lists each branch and the branch it takes its changes from. A headset's branch is named
 after its repository, `overpressure/<headset>`, whose `kernel/build-tree.sh` builds it; the PICO 4's layers are
-described in [phoenix's docs/kernel.md](https://github.com/overpressure/phoenix/blob/main/docs/kernel.md#changes-to-valves-tree).
+described in [phoenix's docs/internals/kernel.md](https://github.com/overpressure/phoenix/blob/main/docs/internals/kernel.md#changes-to-valves-tree).
 
 A change lands on the lowest layer it belongs to and moves up by pull request, merged with a merge commit; nothing is
 rebased or force-pushed. A conflict is resolved in the pull request that meets it. Rulesets let the layers change only
@@ -54,12 +54,12 @@ To release a headset's kernel:
    The notes name the tooling's commits, the change list since the headset's previous tag and Valve's commit. The
    newest release, of whichever headset, is marked the latest.
 3. The headset's repository pins the tag, its commit and the files' hashes (phoenix's
-   [kernel/release.json](https://github.com/overpressure/phoenix/blob/main/kernel/release.json)) and checks the
+   [kernel.json](https://github.com/overpressure/phoenix/blob/main/kernel.json)) and checks the
    files against them.
 
 A release is an exact pin, not a channel: there are no preview or beta kernels here. Before a headset pins a new
 tag, its own release checklist verifies it on the hardware (phoenix's
-[docs/release-checklist.md](https://github.com/overpressure/phoenix/blob/main/docs/release-checklist.md)).
+[docs/develop/releasing.md](https://github.com/overpressure/phoenix/blob/main/docs/develop/releasing.md#release-checklist)).
 
 ## The layers' pull requests
 
