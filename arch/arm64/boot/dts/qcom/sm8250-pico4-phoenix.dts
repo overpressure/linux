@@ -12,12 +12,15 @@
 #include <dt-bindings/arm/qcom,ids.h>
 #include <dt-bindings/firmware/qcom,scm.h>
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/usb/pd.h>
 #include "sm8250.dtsi"
 #include "pm8150.dtsi"
 /* PM8150B: the charger and fuel gauge's PMIC (its temperature alarm, ADC and GPIOs here). */
 #include "pm8150b.dtsi"
+/* PM8150L: the status LED on its LPG (and its temperature alarm, ADC and GPIOs). */
+#include "pm8150l.dtsi"
 
 / {
 	model = "PICO 4 (phoenix)";
@@ -436,6 +439,38 @@
 		input-enable;
 		bias-pull-up;
 		power-source = <1>;
+	};
+};
+
+/*
+ * The status LED: the tri-colour LED on the PM8150L's LPG channels 1 to 3 (red, green, blue), as the stock
+ * tree's pm8150l_rgb_led has it. A user-space service sets it as PICO OS does; until then it keeps what
+ * the bootloader left.
+ */
+&pm8150l_lpg {
+	status = "okay";
+
+	multi-led {
+		color = <LED_COLOR_ID_RGB>;
+		function = LED_FUNCTION_STATUS;
+		default-state = "keep";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_RED>;
+		};
+
+		led@2 {
+			reg = <2>;
+			color = <LED_COLOR_ID_GREEN>;
+		};
+
+		led@3 {
+			reg = <3>;
+			color = <LED_COLOR_ID_BLUE>;
+		};
 	};
 };
 
