@@ -332,6 +332,12 @@ jobs:
         run: |
           shellcheck --version | sed -n 2p
           git ls-files -z -- '.github/scripts/*.sh' 'tools/testing/overpressure/*.sh' | xargs -0 -r shellcheck
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: overpressure/overpressure
+          path: .overpressure
+      - name: AGENTS.md, with CLAUDE.md a link to it (overpressure's check-docs)
+        run: python3 .overpressure/scripts/check-docs.py --repo . --agents
       - name: The workflows (actionlint)
         env:
           VERSION: 1.7.12
