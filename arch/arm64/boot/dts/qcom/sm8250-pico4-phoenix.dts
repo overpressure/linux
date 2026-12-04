@@ -797,6 +797,10 @@
 	gpio-reserved-ranges = <24 2>, <27 2>, <30 2>, <64 1>, <66 1>, <73 1>,
 			       <88 3>, <112 2>, <120 5>, <146 34>;
 
+	/* The panels dark from the kernel's start (panel_enable_off below). */
+	pinctrl-0 = <&panel_enable_off>;
+	pinctrl-names = "default";
+
 	/*
 	 * The GD32 MCU's control lines, set as the stock serial driver sets them when it probes
 	 * the MCU's UART (boot-gpio, reset-gpio and sync-gpio of the stock tree's
@@ -833,6 +837,21 @@
 		gpios = <71 GPIO_ACTIVE_HIGH>;
 		output-low;
 		line-name = "display-avdd-off";
+	};
+
+	/*
+	 * The panels' enable line (29), which the bootloader leaves high, low from the kernel's
+	 * start: mdss's reset ends the scanout of the bootloader's splash, and lit panels without
+	 * video show grey. A state of the pin controller itself applies when it probes, right after
+	 * the PDC (0.17 s), before the display's clock controller, the SMMUs and mdss; the panel
+	 * driver takes the line as it finds it and raises it once the panels show its picture.
+	 */
+	panel_enable_off: panel-enable-off-state {
+		pins = "gpio29";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
 	};
 
 	/* The GD32 MCU's UART, two wires as in the stock tree (its control lines are the hogs above). */
