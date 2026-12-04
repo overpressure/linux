@@ -194,13 +194,16 @@ static int pico4_enable(struct drm_panel *panel)
 {
 	struct pico4_panel *ctx = to_pico4_panel(panel);
 
-	gpiod_direction_output(ctx->backlight, !backlight_is_blank(ctx->bl));
 	ctx->enabled = true;
 	ctx->dimmed = backlight_is_blank(ctx->bl);
-	if (!ctx->lit) {
-		ctx->lit = true;
-		schedule_delayed_work(&ctx->first_light, msecs_to_jiffies(300));
+	if (ctx->lit) {
+		gpiod_direction_output(ctx->backlight, !ctx->dimmed);
+		return 0;
 	}
+	/* Lit now, the lenses would glow black until the first light: the line stays low until then. */
+	gpiod_direction_output(ctx->backlight, 0);
+	ctx->lit = true;
+	schedule_delayed_work(&ctx->first_light, msecs_to_jiffies(300));
 	return 0;
 }
 
@@ -419,7 +422,10 @@ static int pico4_probe(struct mipi_dsi_device *dsi)
 	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies), ctx->supplies);
 	if (ret)
 		return dev_err_probe(dev, ret, "supplies\n");
-	/* As the bootloader left them: the panels show its splash until the first modeset. */
+	/*
+	 * Reset and VIO as the bootloader left them, until the first modeset; the enable line is
+	 * low from the kernel's start (the tree's pin state), the lenses dark since mdss's reset.
+	 */
 	ctx->reset = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
 	if (IS_ERR(ctx->reset))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset), "reset gpio\n");
