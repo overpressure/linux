@@ -1675,13 +1675,31 @@ static int fastrpc_device_release(struct inode *inode, struct file *file)
 {
 	struct fastrpc_user *fl = (struct fastrpc_user *)file->private_data;
 	struct fastrpc_channel_ctx *cctx = fl->cctx;
+	struct fastrpc_invoke_ctx *ctx, *n;
 	unsigned long flags;
+	LIST_HEAD(pending);
 
 	fastrpc_release_current_dsp_process(fl);
 
 	spin_lock_irqsave(&cctx->lock, flags);
 	list_del(&fl->user);
 	spin_unlock_irqrestore(&cctx->lock, flags);
+
+	/*
+	 * A call that a signal interrupted or that timed out stays on the pending list, and each
+	 * context holds a reference on fl, so fastrpc_user_free(), which empties that list, would
+	 * never run: a process that dies in an invocation would leave its whole state behind (maps,
+	 * init memory, IOVA). No thread is in an ioctl of this file any more, and the DSP process
+	 * is gone: drop the list's references here. A reply still owed keeps its own reference
+	 * until it arrives (fastrpc_rpmsg_callback), and fl stays until the last context is freed.
+	 */
+	spin_lock(&fl->lock);
+	list_splice_init(&fl->pending, &pending);
+	spin_unlock(&fl->lock);
+	list_for_each_entry_safe(ctx, n, &pending, node) {
+		list_del(&ctx->node);
+		fastrpc_context_put(ctx);
+	}
 
 	fastrpc_session_free(cctx, fl->sctx);
 	file->private_data = NULL;
