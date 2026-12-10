@@ -470,6 +470,7 @@ void q6routing_stream_close(int fedai_id, int stream_type)
 
 	for_each_set_bit(idx, &session->copp_map, MAX_COPPS_PER_PORT) {
 		if (session->copps[idx]) {
+			q6calibration_release(session->copps[idx]);
 			q6adm_close(routing_data->dev, session->copps[idx]);
 			session->copps[idx] = NULL;
 		}
@@ -1115,7 +1116,7 @@ static int msm_routing_probe(struct snd_soc_component *c)
 		routing_data->sessions[i].fedai_id = -1;
 	}
 
-	return 0;
+	return q6calibration_add_controls(c);
 }
 
 static unsigned int q6routing_reg_read(struct snd_soc_component *component,
