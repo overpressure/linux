@@ -10,6 +10,12 @@
  * when the ADM service comes up, q6routing opens a path with its topology and hands its
  * parameters on after the open. A path without calibration keeps mainline's null topology.
  *
+ * PICO OS's HAL also sends the speakers' SAMI effect chain the playback volume in dB whenever it
+ * changes (audio_hw_send_gain_to_sami): the control "SAMI Volume" takes it, -96 to 0, and sends it
+ * to the speakers' open COPP as the HAL does, the value as three characters ("%03d") in parameter
+ * 0x11111802 of module 0x11111800. While no speaker path is open nothing is sent; the next open
+ * gets the last value after its calibration. The chain's loudness EQ follows it.
+ *
  * The file (little endian): "P4AC", version 2, the topologies' size, the number of paths; the
  * topologies as the database holds them; per path its AFE port id (u16), ADM path (u16), ADM
  * topology, AFE topology, parameter size and parameters (ADM set-parameter v3 entries, as the
@@ -23,6 +29,8 @@
 #include <linux/platform_device.h>
 #include <linux/sizes.h>
 #include <linux/unaligned.h>
+#include <sound/control.h>
+#include <sound/soc.h>
 #include "q6adm.h"
 #include "q6afe.h"
 #include "q6calibration-pico4.h"
@@ -33,6 +41,13 @@
 #define CAL_VERSION	2
 #define CAL_MAX_PATHS	8
 #define SID_MASK	0xf
+
+/* PICO's SAMI effect chain, its topology on the speakers and its volume parameter. */
+#define SAMI_TOPOLOGY	0x20000001
+#define SAMI_MODULE	0x11111800
+#define SAMI_VOLUME	0x11111802
+#define SAMI_VOLUME_MIN	-96
+#define SAMI_VOLUME_MAX	0
 
 struct q6cal_path {
 	u16 afe_port;
@@ -52,8 +67,18 @@ struct q6cal {
 	struct q6cal_path paths[CAL_MAX_PATHS];
 };
 
+/* The speakers' SAMI COPP while it is open, and the volume the chain last got. */
+struct q6cal_sami {
+	struct device *dev;
+	struct q6copp *copp;
+	int users;
+	int volume;
+	bool volume_set;
+};
+
 static DEFINE_MUTEX(q6cal_lock);
 static struct q6cal *q6cal;
+static struct q6cal_sami sami = { .volume = SAMI_VOLUME_MAX };
 
 static int q6cal_parse(struct q6cal *cal, const u8 *d, size_t n)
 {
@@ -125,6 +150,27 @@ int q6calibration_topology(int afe_port, int path)
 }
 EXPORT_SYMBOL_GPL(q6calibration_topology);
 
+/* Send the SAMI chain its volume, as PICO OS's HAL formats it. Called with q6cal_lock held. */
+static int q6cal_send_sami_volume(void)
+{
+	struct {
+		__le32 module;
+		__le16 instance;
+		__le16 reserved;
+		__le32 param;
+		__le32 size;
+		char value[4];
+	} __packed msg = {
+		.module = cpu_to_le32(SAMI_MODULE),
+		.param = cpu_to_le32(SAMI_VOLUME),
+		.size = cpu_to_le32(sizeof(msg.value)),
+	};
+
+	snprintf(msg.value, sizeof(msg.value), "%0*d", 3, sami.volume);
+
+	return q6adm_set_pp_params(sami.dev, sami.copp, &msg, sizeof(msg));
+}
+
 /**
  * q6calibration_apply() - send a path's parameters to the COPP just opened for it
  * @dev: the ADM child device the COPP was opened through
@@ -144,9 +190,95 @@ void q6calibration_apply(struct device *dev, struct q6copp *copp, int afe_port, 
 		if (ret)
 			dev_err(dev, "calibration of port 0x%x not taken: %d\n", afe_port, ret);
 	}
+	if (p && path == ADM_PATH_PLAYBACK && p->topology == SAMI_TOPOLOGY &&
+	    (!sami.copp || sami.copp == copp)) {
+		sami.dev = dev;
+		sami.copp = copp;
+		sami.users++;
+		if (sami.volume_set) {
+			ret = q6cal_send_sami_volume();
+			if (ret)
+				dev_err(dev, "SAMI volume not taken: %d\n", ret);
+		}
+	}
 	mutex_unlock(&q6cal_lock);
 }
 EXPORT_SYMBOL_GPL(q6calibration_apply);
+
+/**
+ * q6calibration_release() - a COPP is about to be closed
+ * @copp: the COPP
+ *
+ * Nothing is sent to it from now on.
+ */
+void q6calibration_release(struct q6copp *copp)
+{
+	mutex_lock(&q6cal_lock);
+	if (sami.copp == copp && !--sami.users)
+		sami.copp = NULL;
+	mutex_unlock(&q6cal_lock);
+}
+EXPORT_SYMBOL_GPL(q6calibration_release);
+
+static int q6cal_sami_volume_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	uinfo->count = 1;
+	uinfo->value.integer.min = SAMI_VOLUME_MIN;
+	uinfo->value.integer.max = SAMI_VOLUME_MAX;
+
+	return 0;
+}
+
+static int q6cal_sami_volume_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+{
+	mutex_lock(&q6cal_lock);
+	ucontrol->value.integer.value[0] = sami.volume;
+	mutex_unlock(&q6cal_lock);
+
+	return 0;
+}
+
+static int q6cal_sami_volume_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+{
+	long volume = ucontrol->value.integer.value[0];
+	int changed, ret = 0;
+
+	if (volume < SAMI_VOLUME_MIN || volume > SAMI_VOLUME_MAX)
+		return -EINVAL;
+
+	mutex_lock(&q6cal_lock);
+	changed = !sami.volume_set || sami.volume != volume;
+	sami.volume = volume;
+	sami.volume_set = true;
+	if (changed && sami.copp)
+		ret = q6cal_send_sami_volume();
+	mutex_unlock(&q6cal_lock);
+
+	return ret ? ret : changed;
+}
+
+static const struct snd_kcontrol_new q6cal_controls[] = {
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "SAMI Volume",
+		.info = q6cal_sami_volume_info,
+		.get = q6cal_sami_volume_get,
+		.put = q6cal_sami_volume_put,
+	},
+};
+
+/**
+ * q6calibration_add_controls() - add the calibration's controls to the routing component
+ * @component: q6routing's component
+ *
+ * Return: 0, or a negative error.
+ */
+int q6calibration_add_controls(struct snd_soc_component *component)
+{
+	return snd_soc_add_component_controls(component, q6cal_controls, ARRAY_SIZE(q6cal_controls));
+}
+EXPORT_SYMBOL_GPL(q6calibration_add_controls);
 
 static int q6cal_probe(struct platform_device *pdev)
 {
@@ -229,6 +361,8 @@ static void q6cal_remove(struct platform_device *pdev)
 
 	mutex_lock(&q6cal_lock);
 	q6cal = NULL;
+	sami.copp = NULL;
+	sami.users = 0;
 	mutex_unlock(&q6cal_lock);
 	/* Gone with the ADSP when it restarts; the new instance registers them again. */
 	if (cal->map_handle)
